@@ -15,6 +15,8 @@ class Session(
     val endMs: Long,
     val marginDb: Float,
     val events: List<SnoreEvent>,
+    /** Loudest moment of each minute, in dB above the room's background (index 0 = first minute). */
+    val levels: List<Float> = emptyList(),
 ) {
     val durationMs: Long get() = max(0L, endMs - startMs)
     val snoreCount: Int get() = events.count { it.snore }
@@ -39,16 +41,21 @@ object SessionStore {
 
     fun createDir(ctx: Context, startMs: Long) = File(root(ctx), startMs.toString()).apply { mkdirs() }
 
-    fun save(dir: File, startMs: Long, endMs: Long, marginDb: Float, events: List<SnoreEvent>) {
+    fun save(
+        dir: File, startMs: Long, endMs: Long, marginDb: Float, events: List<SnoreEvent>,
+        levels: List<Float> = emptyList(),
+    ) {
+        if (levels.isNotEmpty()) writeAtomic(File(dir, "levels.csv"), levels.joinToString("\n") { fmt(it) })
         writeAtomic(File(dir, "meta.txt"), "start=$startMs\nend=$endMs\nmargin=$marginDb\n")
-        val sb = StringBuilder("start_ms,duration_ms,peak_db,floor_db,snore,clip\n")
+        val sb = StringBuilder("start_ms,duration_ms,peak_db,floor_db,snore,clip,pitch_hz\n")
         for (e in events) {
             sb.append(e.startMs).append(',')
                 .append(e.durationMs).append(',')
                 .append(fmt(e.peakDb)).append(',')
                 .append(fmt(e.floorDb)).append(',')
                 .append(if (e.snore) 1 else 0).append(',')
-                .append(e.clip ?: "").append('\n')
+                .append(e.clip ?: "").append(',')
+                .append(e.pitchHz.toInt()).append('\n')
         }
         writeAtomic(File(dir, "events.csv"), sb.toString())
     }
@@ -79,11 +86,14 @@ object SessionStore {
                         floorDb = p[3].toFloatOrNull() ?: 0f,
                         snore = p[4] == "1",
                         clip = p.getOrNull(5)?.takeIf { it.isNotBlank() },
+                        pitchHz = p.getOrNull(6)?.toFloatOrNull() ?: 0f,
                     )
                 )
             }
         }
-        return Session(dir, start, end, margin, events)
+        val levelsFile = File(dir, "levels.csv")
+        val levels = if (levelsFile.exists()) levelsFile.readLines().mapNotNull { it.trim().toFloatOrNull() } else emptyList()
+        return Session(dir, start, end, margin, events, levels)
     }
 
     fun list(ctx: Context): List<Session> =

@@ -150,6 +150,8 @@ class SnoreService : Service() {
         var samples = 0L
         var clips = 0
         var lastSave = startMs
+        val levels = ArrayList<Float>()
+        var minuteMax = 0f
         LiveState.begin(startMs)
 
         fun saveClip(ev: SnoreEvent) {
@@ -182,11 +184,17 @@ class SnoreService : Service() {
                 ring.write(frame)
                 det.marginDb = LiveState.marginDb
                 det.process(frame, frameStart)?.let { saveClip(it) }
+                val minute = ((frameStart - startMs) / 60_000L).toInt()
+                while (levels.size < minute) {
+                    levels.add(minuteMax)
+                    minuteMax = 0f
+                }
+                minuteMax = max(minuteMax, det.levelDb - det.floorDb)
                 LiveState.update(det)
 
                 val now = System.currentTimeMillis()
                 if (now - lastSave >= SAVE_EVERY_MS) {
-                    SessionStore.save(dir, startMs, now, det.marginDb, det.events)
+                    SessionStore.save(dir, startMs, now, det.marginDb, det.events, levels)
                     lastSave = now
                 }
             }
@@ -203,7 +211,8 @@ class SnoreService : Service() {
             if (end - startMs < MIN_KEEP_MS && det.events.isEmpty()) {
                 dir.deleteRecursively()  // nothing worth keeping
             } else {
-                SessionStore.save(dir, startMs, end, det.marginDb, det.events)
+                levels.add(minuteMax)
+                SessionStore.save(dir, startMs, end, det.marginDb, det.events, levels)
             }
             LiveState.running = false
         }

@@ -16,6 +16,8 @@ class SnoreEvent(
     var floorDb: Float,
     var snore: Boolean = false,
     var clip: String? = null,
+    /** Energy-weighted spectral centre (45-1000 Hz) of the sound: low = rumble, high = raspy. */
+    var pitchHz: Float = 0f,
 ) {
     /** How much louder than the room's background noise the sound was, in dB. */
     val aboveFloorDb: Float get() = peakDb - floorDb
@@ -68,12 +70,15 @@ class SnoreDetector(private val sampleRate: Int = SAMPLE_RATE) {
     private val lowStart = ceil(45.0 / binHz).toInt()
     private val lowEnd = (500.0 / binHz).toInt()
     private val highEnd = min((4000.0 / binHz).toInt(), FRAME / 2)
+    private val pitchEnd = min((1000.0 / binHz).toInt(), FRAME / 2)
 
     private var curStart = -1L
     private var curEnd = 0L
     private var curPeak = -90f
     private var curFloor = 0f
     private var gap = 0
+    private var curPitchSum = 0.0
+    private var curPitchWeight = 0.0
 
     /** Feed exactly [FRAME] samples. Returns a sound that just ended, if any. */
     fun process(frame: ShortArray, frameStartMs: Long): SnoreEvent? {
@@ -90,11 +95,18 @@ class SnoreDetector(private val sampleRate: Int = SAMPLE_RATE) {
         fft(re, im)
         var low = 0.0
         var total = 1e-12
+        var centroidNum = 0.0
+        var centroidDen = 1e-12
         for (k in lowStart..highEnd) {
             val p = re[k] * re[k] + im[k] * im[k]
             total += p
             if (k <= lowEnd) low += p
+            if (k <= pitchEnd) {
+                centroidNum += k * binHz * p
+                centroidDen += p
+            }
         }
+        val centroid = centroidNum / centroidDen
         val ratio = (low / total).toFloat()
 
         // Background follows quiet moments quickly and loud moments very slowly.
@@ -108,7 +120,11 @@ class SnoreDetector(private val sampleRate: Int = SAMPLE_RATE) {
                 curStart = frameStartMs
                 curPeak = db
                 curFloor = floorDb
+                curPitchSum = 0.0
+                curPitchWeight = 0.0
             }
+            curPitchSum += centroid * sumSq
+            curPitchWeight += sumSq
             curEnd = frameStartMs + frameMs
             if (db > curPeak) curPeak = db
             gap = 0
@@ -128,7 +144,8 @@ class SnoreDetector(private val sampleRate: Int = SAMPLE_RATE) {
         curStart = -1L
         gap = 0
         if (dur < MIN_EVENT_MS || dur > MAX_EVENT_MS) return null
-        val ev = SnoreEvent(start, dur, curPeak, curFloor)
+        val pitch = if (curPitchWeight > 0.0) (curPitchSum / curPitchWeight).toFloat() else 0f
+        val ev = SnoreEvent(start, dur, curPeak, curFloor, pitchHz = pitch)
         events.add(ev)
         confirm(ev)
         return ev
